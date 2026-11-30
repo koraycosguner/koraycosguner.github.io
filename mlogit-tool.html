@@ -839,8 +839,37 @@
                 return;
             }
             const reader = new FileReader();
-            reader.onload = (ev) => ingestCSV(ev.target.result);
+            reader.onload = (ev) => {
+                const text = ev.target.result;
+                // Switch to wide only when the file is clearly wide; otherwise keep the user's choice.
+                const switched = looksWide(text) && setShape('wide');
+                if (ingestCSV(text) && switched) {
+                    showStatus('This file has one Choice column per alternative, so the tool switched to Wide format. Configure the choice data below.', 'success', 6000);
+                }
+            };
             reader.readAsText(file);
+        }
+
+        // A file is wide when it has two or more Choice columns (Choice_Walk, ChoiceCoke, ...)
+        // holding only 0/1 in the first 200 rows. ChoiceID-type columns do not count.
+        function looksWide(text) {
+            const lines = text.slice(0, 200000).replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').filter(l => l.length > 0);
+            if (lines.length < 2) return false;
+            const head = splitCSVLine(lines[0]);
+            const idx = head.map((h, i) => /^choice_?(.+)$/i.test(h) && !/^choice_?id$/i.test(h) ? i : -1).filter(i => i >= 0);
+            if (idx.length < 2) return false;
+            const sample = lines.slice(1, Math.min(lines.length - 1, 200) + 1);
+            return sample.every(l => {
+                const cells = splitCSVLine(l);
+                return idx.every(i => cells[i] === '0' || cells[i] === '1');
+            });
+        }
+        function setShape(shape) {
+            const radio = document.querySelector(`input[name="dataShape"][value="${shape}"]`);
+            if (!radio || radio.checked) return false;
+            radio.checked = true;
+            radio.dispatchEvent(new Event('change', { bubbles: true }));
+            return true;
         }
 
         // Parse CSV text (from an upload OR the example button) and wire up the UI.
@@ -2332,7 +2361,7 @@ for (col in names(data)) {
         // ============================================================
         // A link such as mlogit-tool.html?data=PurchasePredictionRFM opens data/m303/PurchasePredictionRFM.csv.
         // The sign-in redirect drops the query string, so the name rides along in sessionStorage.
-        // A file with two or more Choice_* columns is loaded in wide format; anything else in long format.
+        // A file with two or more 0/1 Choice columns (see looksWide) is loaded in wide format; anything else in long format.
         (function () {
             const ok = n => typeof n === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(n);
             let name = new URLSearchParams(location.search).get('data');
@@ -2352,10 +2381,8 @@ for (col in names(data)) {
                     const r = await fetch(`data/m303/${name}.csv`, { cache: 'no-cache' });
                     if (!r.ok) throw new Error(r.status);
                     const text = await r.text();
-                    const head = (text.split(/\r?\n/)[0] || '').split(',').map(h => h.replace(/^"|"$/g, '').trim());
-                    const shape = head.filter(h => /^Choice_/.test(h)).length >= 2 ? 'wide' : 'long';
-                    const radio = document.querySelector(`input[name="dataShape"][value="${shape}"]`);
-                    if (radio && !radio.checked) { radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); }
+                    const shape = looksWide(text) ? 'wide' : 'long';
+                    setShape(shape);
                     fileInput.value = '';
                     if (ingestCSV(text)) showStatus(`Loaded ${name}.csv (${shape} format). Configure the choice data below.`, 'success', 6000);
                 } catch (e) {
