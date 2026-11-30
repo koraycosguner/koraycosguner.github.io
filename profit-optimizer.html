@@ -626,6 +626,7 @@
             border-radius: 8px;
             border: 1px solid #fecaca;
             display: none;
+            white-space: pre-line;
         }
 
         .error-message.visible { display: block; }
@@ -1026,7 +1027,7 @@ Profit = Revenue - Cost * Sales" oninput="parseEquations()"></textarea>
             </div>
             <div id="equationMessage" class="error-message" aria-live="polite"></div>
             <p class="help-text">
-                You can use the following operators in your equations: <code>+</code> <code>-</code> <code>*</code> <code>/</code> <code>^</code> <code>exp()</code> <code>ln()</code> <code>sqrt()</code>
+                You can use the following operators in your equations: <code>+</code> <code>-</code> <code>*</code> <code>/</code> <code>^</code> <code>exp()</code> <code>ln()</code> <code>sqrt()</code>. Names use letters, numbers and underscores, with no spaces (<code>Mean_of_DV</code>).
             </p>
             <p class="help-text" style="margin-top: 0.25rem;">
                 <strong>Tip:</strong> Save your equations to a text file for replicability. You can reload them later using the Load Equations button.
@@ -1228,10 +1229,14 @@ Profit = Revenue - Cost * Sales" oninput="parseEquations()"></textarea>
             const invalidNames = [];
             const duplicateNames = [];
 
+            const typingIssues = [];
+
             const lines = text.split('\n');
-            for (const line of lines) {
-                const trimmed = line.trim();
+            for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+                const trimmed = lines[lineIdx].trim();
                 if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) continue;
+
+                typingIssues.push(...lintEquationLine(trimmed, lineIdx + 1));
 
                 const eqIndex = trimmed.indexOf('=');
                 if (eqIndex > 0) {
@@ -1244,6 +1249,10 @@ Profit = Revenue - Cost * Sales" oninput="parseEquations()"></textarea>
                     // referenced by a formula and would break the R / Excel exporters.
                     if (!validName.test(varName)) {
                         invalidNames.push(varName);
+                        // A name that is only words and spaces gets a concrete fix (Mean of DV -> Mean_of_DV).
+                        typingIssues.push(/^[a-zA-Z_][a-zA-Z0-9_]*(\s+[a-zA-Z0-9_]+)+$/.test(varName)
+                            ? `Line ${lineIdx + 1}: "${varName}" has spaces, and names cannot contain spaces. Instead, you can write ${varName.split(/\s+/).join('_')}.`
+                            : `Line ${lineIdx + 1}: ignored the invalid name ${varName}. Use letters, numbers and underscores only (no spaces or symbols).`);
                         continue;
                     }
                     // F13: a repeated definition silently overwrote the earlier one before;
@@ -1261,14 +1270,11 @@ Profit = Revenue - Cost * Sales" oninput="parseEquations()"></textarea>
             }
 
             // Surface name/duplicate warnings inline (no alert()).
-            const warnings = [];
-            if (invalidNames.length) {
-                warnings.push(`Ignored invalid variable name(s): ${invalidNames.join(', ')}. Use letters, numbers and underscores only (no spaces or symbols).`);
-            }
+            const warnings = [...typingIssues];
             if (duplicateNames.length) {
                 warnings.push(`Variable(s) defined more than once, only the last definition is used: ${[...new Set(duplicateNames)].join(', ')}.`);
             }
-            showEquationMessage(warnings.join(' '));
+            showEquationMessage(warnings.join('\n'));
 
             // F2: preserve the student's setup across coefficient edits. Keep any decision
             // or control assignment whose variable name is still an unassigned (undefined)
@@ -1295,8 +1301,67 @@ Profit = Revenue - Cost * Sales" oninput="parseEquations()"></textarea>
             }
         }
 
+        // Typing checks for one equation line. Text copied from slides or typed by hand
+        // can hold a typographic dash or a times sign, which math.js rejects, or use x or
+        // spaces between terms, which math.js silently reads as implicit multiplication
+        // ("0.03 x D" becomes 0.03 * x * D with a ghost variable x; "Mean of DV" becomes
+        // Mean * of * DV). Each problem gets a message with the fix.
+        const TYPED_DASHES = /[‐-―−﹘﹣－]/;
+        const TIMES_SIGNS = /[×·∗⋅✕✖]/;
+        const LINT_FUNCS = ['exp', 'log', 'ln', 'sqrt', 'abs', 'sin', 'cos', 'tan', 'pow', 'min', 'max'];
+
+        function lintEquationLine(line, lineNo) {
+            const msgs = [];
+            const dash = line.match(TYPED_DASHES);
+            if (dash) msgs.push(`Line ${lineNo}: retype the dash ${dash[0]} with your keyboard's minus key (-). Dashes copied from documents look the same but do not work.`);
+            const times = line.match(TIMES_SIGNS);
+            if (times) msgs.push(`Line ${lineNo}: replace ${times[0]} with * for multiplication.`);
+
+            // Right-hand side: two terms (numbers, names, or a closing and an opening
+            // parenthesis) with nothing but spaces between them. A name followed by "("
+            // is a function call only for the math functions.
+            const eqIndex = line.indexOf('=');
+            const rhs = eqIndex >= 0 ? line.substring(eqIndex + 1) : line;
+            const toks = [];
+            const re = /\s+|(\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)|([a-zA-Z_][a-zA-Z0-9_]*)|(\S)/g;
+            let m;
+            while ((m = re.exec(rhs)) !== null) {
+                if (m[1]) toks.push({ kind: 'num', s: m[1], start: m.index, end: re.lastIndex });
+                else if (m[2]) toks.push({ kind: 'id', s: m[2], start: m.index, end: re.lastIndex });
+                else if (m[3]) toks.push({ kind: 'op', s: m[3], start: m.index, end: re.lastIndex });
+            }
+            const endsTerm = t => t.kind !== 'op' || t.s === ')';
+            const startsTerm = t => t.kind !== 'op' || t.s === '(';
+            const joined = (a, b) => endsTerm(a) && startsTerm(b) &&
+                !(a.kind === 'id' && b.s === '(' && LINT_FUNCS.includes(a.s.toLowerCase()));
+            let i = 0;
+            while (i < toks.length - 1) {
+                if (!joined(toks[i], toks[i + 1])) { i++; continue; }
+                let j = i + 1;
+                while (j < toks.length - 1 && joined(toks[j], toks[j + 1])) j++;
+                const run = toks.slice(i, j + 1);
+                // Quote a parenthesis together with its neighbor so the spot is easy to find.
+                const from = run[0].s === ')' && i > 0 ? toks[i - 1].start : run[0].start;
+                const to = run[run.length - 1].s === '(' && j + 1 < toks.length ? toks[j + 1].end : run[run.length - 1].end;
+                const shown = rhs.substring(from, to).trim();
+                const isX = t => t.kind === 'id' && /^[xX]$/.test(t.s);
+                if (run.slice(1, -1).some(isX)) {
+                    // Each x becomes *, and words left side by side form one name (Mean of DV -> Mean_of_DV).
+                    const fix = shown.replace(/\s*\b[xX]\b\s*/g, ' * ')
+                        .replace(/([a-zA-Z_][a-zA-Z0-9_]*)\s+(?=[a-zA-Z_])/g, '$1_');
+                    msgs.push(`Line ${lineNo}: "${shown}" uses x for multiplication. Use * instead: ${fix}.`);
+                } else if (run.every(t => t.kind === 'id')) {
+                    msgs.push(`Line ${lineNo}: "${shown}" has spaces, and names cannot contain spaces. Instead, you can write ${run.map(t => t.s).join('_')}.`);
+                } else {
+                    msgs.push(`Line ${lineNo}: "${shown}" needs an operator between its parts, for example * for multiplication.`);
+                }
+                i = j + 1;
+            }
+            return msgs;
+        }
+
         // Inline message area under the equation editor (invalid names, duplicates,
-        // "nothing to save"). Replaces the old alert() calls.
+        // typing checks, "nothing to save"). Replaces the old alert() calls.
         function showEquationMessage(msg) {
             const el = document.getElementById('equationMessage');
             if (!el) return;
