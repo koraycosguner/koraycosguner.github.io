@@ -1693,12 +1693,13 @@ for (i in 1:nrow(.coef_summary)) {
 
 .fit_summary = summary(.fit)
 .aic = AIC(.fit); .ll = as.numeric(logLik(.fit)); .df = attr(logLik(.fit), 'df')
-.r2  = if (!is.null(.fit_summary$mfR2)) as.numeric(.fit_summary$mfR2) else NA
 .alt_levels = levels(index(.mldata)$alt)
 .n_occ = length(unique(index(.mldata)$chid))
 .alts_json  = paste0('ALTS_JSON:["', paste(.alt_levels, collapse = '","'), '"]:END')
-.fit_json   = paste0('FIT_JSON:{"aic":', .aic, ',"ll":', .ll, ',"df":', .df, ',"r2":', if (is.na(.r2)) 'null' else .r2, ',"n":', .n_occ, '}:END')
-.summary_text = paste(capture.output(print(.fit_summary)), collapse = '\\n')
+.fit_json   = paste0('FIT_JSON:{"aic":', .aic, ',"ll":', .ll, ',"df":', .df, ',"n":', .n_occ, '}:END')
+.summary_lines = capture.output(print(.fit_summary))
+.summary_lines = .summary_lines[!grepl('McFadden', .summary_lines)]
+.summary_text = paste(.summary_lines, collapse = '\\n')
 .summary_marker = paste0('SUMMARY:', .summary_text, ':END_SUMMARY')
 
 paste(c(.coef_json, .alts_json, .fit_json, .summary_marker), collapse = '\\n---MARK---\\n')
@@ -1976,7 +1977,6 @@ for (col in names(data)) {
             const f = lastResult.fit;
             const items = [
                 { label: 'Choice occasions', value: Math.round(f.n).toLocaleString() },
-                { label: 'McFadden R²', value: (f.r2 === null || f.r2 === undefined || !isFinite(f.r2)) ? 'NA' : f.r2.toFixed(3), hint: '0.2 to 0.4 is a good fit for choice models' },
                 { label: 'AIC', value: (isFinite(f.aic) ? f.aic.toFixed(2) : 'NA') },
                 { label: 'Log-Likelihood', value: (isFinite(f.ll) ? f.ll.toFixed(2) : 'NA') },
                 { label: 'Parameters', value: f.df }
